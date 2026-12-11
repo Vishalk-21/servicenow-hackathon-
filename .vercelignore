@@ -1,0 +1,9 @@
+backend/
+e2e/
+evaluation/
+docs/
+playwright-report/
+test-results/
+.python-deps/
+.gemini-deps/
+.env

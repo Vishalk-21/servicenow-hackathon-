@@ -27,3 +27,20 @@ services:
         sync: false
       - key: FRONTEND_ORIGIN
         sync: false
+
+  - type: web
+    name: carebridge-web
+    runtime: static
+    repo: https://github.com/Vishalk-21/servicenow-hackathon-
+    branch: main
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_BASE_URL
+        value: https://carebridge-api-m2xq.onrender.com/api/v1
+      - key: VITE_DEMO_MODE
+        value: "true"

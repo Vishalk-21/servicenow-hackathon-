@@ -107,7 +107,7 @@ _origins = [o.strip().rstrip('/') for o in os.getenv('FRONTEND_ORIGIN', 'http://
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_origins,
-    allow_origin_regex=os.getenv('FRONTEND_ORIGIN_REGEX', r'https://.*\.vercel\.app'),
+    allow_origin_regex=os.getenv('FRONTEND_ORIGIN_REGEX', r'https://.*\.(vercel\.app|onrender\.com)'),
     allow_credentials=True,
     allow_methods=['*'],
     allow_headers=['*'],
