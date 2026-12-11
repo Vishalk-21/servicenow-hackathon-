@@ -4,6 +4,7 @@ import copy
 import json
 import logging
 import os
+import certifi
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
@@ -337,7 +338,10 @@ def init_storage():
     db_name = os.getenv('MONGODB_DATABASE', 'carebridge')
 
     if uri or not allow_memory:
-        client = MongoClient(uri or 'mongodb://127.0.0.1:27017', serverSelectionTimeoutMS=8000, tz_aware=True)
+        kwargs: dict[str, Any] = {'serverSelectionTimeoutMS': 8000, 'tz_aware': True}
+        if uri.startswith('mongodb+srv://') or 'mongodb.net' in uri:
+            kwargs['tlsCAFile'] = certifi.where()
+        client = MongoClient(uri or 'mongodb://127.0.0.1:27017', **kwargs)
         try:
             if allow_memory:
                 client.admin.command('ping')
