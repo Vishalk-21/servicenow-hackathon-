@@ -3,7 +3,8 @@ import { persist } from 'zustand/middleware';
 import { toast } from 'sonner';
 import type { Plan } from './Journey';
 import type { Intent } from './data';
-import { requestApi } from './requestApi';
+import { clearAuthSession, getAuthUser, requestApi, setAuthSession } from './requestApi';
+import type { AuthUser } from './requestApi';
 
 export type Message = { role: 'assistant' | 'student'; text: string };
 
@@ -33,6 +34,9 @@ export type Request = {
 };
 
 type State = {
+  user: AuthUser | null;
+  setAuth: (token: string, user: AuthUser) => Promise<void>;
+  logout: () => Promise<void>;
   messages: Message[];
   plan: Plan | null;
   feeDeadline: number | null;
@@ -57,13 +61,24 @@ type State = {
 const initial: Message[] = [
   {
     role: 'assistant',
-    text: "Hi! I'm your CareBridge support navigator. You can tell me what's been troubling you in your own words, and I'll help connect you to the right university support.",
+    text: "Hi! I'm your CareBridge support navigator. Tell me what's been troubling you in your own words, or ask me to schedule a support request directly so you can track it in My Requests.",
   },
 ];
 
 export const useApp = create<State>()(
   persist(
-    (set) => ({
+    (set, get) => ({
+      user: getAuthUser(),
+      setAuth: async (token, user) => {
+        setAuthSession(token, user);
+        set({ user });
+        await get().loadRequests();
+      },
+      logout: async () => {
+        clearAuthSession();
+        set({ user: null });
+        await get().loadRequests();
+      },
       messages: initial,
       plan: null,
       feeDeadline: null,

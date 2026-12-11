@@ -21,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'framer-motion';
+import { useApp } from './store';
 import { departments } from './data';
 
 export function getDepartmentMeta(id: string) {
@@ -58,6 +59,7 @@ export function Logo() {
 
 export function Navbar() {
   const detailsRef = useRef<HTMLDetailsElement>(null);
+  const user = useApp((s) => s.user);
   const closeMenu = () => {
     if (detailsRef.current) detailsRef.current.open = false;
   };
@@ -83,9 +85,15 @@ export function Navbar() {
           <Link className="btn primary sm" to="/support">
             Get Support
           </Link>
-          <Link className="icon-btn" to="/login" aria-label="Student profile" title="Demo Student Profile">
-            <UserRound size={20} />
-          </Link>
+          {user ? (
+            <Link className="btn secondary sm" to="/login" aria-label={`Student profile: ${user.name}`} title={`Signed in as ${user.name}`}>
+              <UserRound size={16} /> {user.name.split(' ')[0]}
+            </Link>
+          ) : (
+            <Link className="btn secondary sm" to="/login" aria-label="Student profile">
+              <UserRound size={16} /> Sign In
+            </Link>
+          )}
         </div>
 
         <details className="mobilemenu" ref={detailsRef}>
@@ -99,6 +107,7 @@ export function Navbar() {
             <NavLink to="/support">Get Support</NavLink>
             <NavLink to="/services">University Services</NavLink>
             <NavLink to="/requests">My Requests</NavLink>
+            <NavLink to="/login">{user ? `${user.name.split(' ')[0]} (Account)` : 'Sign In / Register'}</NavLink>
             <NavLink to="/resources">Human Support</NavLink>
             <NavLink to="/privacy">Privacy</NavLink>
             <NavLink to="/staff/demo">Staff Demo</NavLink>

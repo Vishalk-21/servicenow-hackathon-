@@ -70,3 +70,32 @@ def test_mongodb_request_round_trip(monkeypatch):
     assert offer.status_code == 200
     assert offer.json()['assignments'][0]['appointment']['isSimulated'] is True
     assert c.get('/api/v1/requests', headers={'X-Demo-Session': str(uuid.uuid4())}).json() == []
+
+
+def test_register_login_and_user_scoped_requests():
+    email = f'student-{uuid.uuid4().hex[:8]}@example.edu'
+    reg = c.post('/api/v1/auth/register', json={'name': 'Asha Verma', 'email': email, 'password': 'password123'})
+    assert reg.status_code == 201
+    token = reg.json()['token']
+    assert reg.json()['user']['email'] == email
+    assert c.post('/api/v1/auth/register', json={'name': 'Dup', 'email': email, 'password': 'password123'}).status_code == 409
+    assert c.post('/api/v1/auth/login', json={'email': email, 'password': 'wrong'}).status_code == 401
+    login = c.post('/api/v1/auth/login', json={'email': email, 'password': 'password123'})
+    assert login.status_code == 200
+    auth_headers = {'Authorization': f"Bearer {login.json()['token']}"}
+    assert c.get('/api/v1/auth/me', headers=auth_headers).json()['user']['name'] == 'Asha Verma'
+
+    # Schedule a request authenticated as Asha Verma (without any X-Demo-Session header)
+    created = c.post(
+        '/api/v1/requests',
+        headers=auth_headers,
+        json={'summaries': {'academic': 'Study planning guidance'}, 'consent': True, 'idempotency_key': uuid.uuid4().hex},
+    )
+    assert created.status_code == 201
+    req_id = created.json()['id']
+    assert c.get('/api/v1/requests', headers=auth_headers).json()[0]['id'] == req_id
+
+    # Another user or anonymous session cannot see Asha's request
+    other = c.post('/api/v1/auth/register', json={'name': 'Other', 'email': f'other-{uuid.uuid4().hex[:8]}@example.edu', 'password': 'password123'}).json()['token']
+    assert c.get('/api/v1/requests', headers={'Authorization': f'Bearer {other}'}).json() == []
+    assert c.get(f'/api/v1/requests/{req_id}', headers={'Authorization': f'Bearer {other}'}).status_code == 404

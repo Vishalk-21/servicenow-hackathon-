@@ -67,6 +67,7 @@ function App() {
                   <Route path="/privacy" element={<Privacy />} />
                   <Route path="/resources" element={<Resources />} />
                   <Route path="/login" element={<Login />} />
+                  <Route path="/register" element={<Login initialMode="register" />} />
                   <Route path="/staff/demo" element={<Staff />} />
                   <Route path="*" element={<Home />} />
                 </Routes>

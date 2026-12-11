@@ -288,6 +288,7 @@ class MemoryStore:
         self.support_requests = MemoryCollection('support_requests', self._data, self._lock, self._save)
         self.support_journeys = MemoryCollection('support_journeys', self._data, self._lock, self._save)
         self.sharing_drafts = MemoryCollection('sharing_drafts', self._data, self._lock, self._save)
+        self.users = MemoryCollection('users', self._data, self._lock, self._save)
 
     def _load(self) -> None:
         if not self._path or not self._path.exists():
@@ -329,22 +330,26 @@ def _decode_dates(obj: Any) -> Any:
 
 
 def init_storage():
-    """Return (backend_mode, ping_fn, support_requests, support_journeys, sharing_drafts)."""
+    """Return (backend_mode, ping_fn, support_requests, support_journeys, sharing_drafts, users)."""
     allow_memory = os.getenv('ALLOW_MEMORY_STORE', 'false').lower() == 'true'
     uri = os.getenv('MONGODB_URI', '').strip()
     db_name = os.getenv('MONGODB_DATABASE', 'carebridge')
 
     if uri or not allow_memory:
-        client = MongoClient(uri or 'mongodb://127.0.0.1:27017', serverSelectionTimeoutMS=2500, tz_aware=True)
+        client = MongoClient(uri or 'mongodb://127.0.0.1:27017', serverSelectionTimeoutMS=4000, tz_aware=True)
         try:
             if allow_memory:
                 client.admin.command('ping')
             db = client[db_name]
-            return 'mongodb', (lambda: client.admin.command('ping')), db.support_requests, db.support_journeys, db.sharing_drafts
+            try:
+                db.users.create_index('email', unique=True)
+            except Exception:
+                pass
+            return 'mongodb', (lambda: client.admin.command('ping')), db.support_requests, db.support_journeys, db.sharing_drafts, db.users
         except PyMongoError:
             if not allow_memory:
                 raise
 
     snap_path = os.getenv('DEMO_STORE_PATH', '/tmp/carebridge_demo_store.json') if os.name != 'nt' else None
     mem = MemoryStore(snap_path)
-    return 'memory-demo', (lambda: {'ok': 1}), mem.support_requests, mem.support_journeys, mem.sharing_drafts
+    return 'memory-demo', (lambda: {'ok': 1}), mem.support_requests, mem.support_journeys, mem.sharing_drafts, mem.users

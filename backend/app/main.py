@@ -19,12 +19,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pymongo import ReturnDocument
 from pymongo.errors import PyMongoError
 
+from .auth import decode_token, hash_password, issue_token, verify_password
 from .gemini import generate_department_summary, generate_reply
 from .orchestration import JourneyInput, build_journey, compare_pathways
 from .storage import init_storage
 
 load_dotenv()
-storage_mode, ping_storage, collection, journeys, drafts = init_storage()
+storage_mode, ping_storage, collection, journeys, drafts, users_col = init_storage()
 
 Intent = Literal[
     'academic_support',
@@ -69,6 +70,7 @@ class ChatOut(Strict):
     immediate_human_support: bool = False
     human_review_required: bool = False
     ready_for_recommendations: bool = False
+    wants_to_schedule: bool = False
 
     @model_validator(mode='after')
     def coherent(self):
@@ -330,6 +332,80 @@ def ready():
     return {'status': 'ready', 'database': storage_mode, 'gemini_configured': bool(os.getenv('GEMINI_API_KEY'))}
 
 
+class RegisterIn(Strict):
+    name: str = Field(min_length=2, max_length=80)
+    email: str = Field(min_length=5, max_length=120)
+    password: str = Field(min_length=6, max_length=128)
+
+
+class LoginIn(Strict):
+    email: str = Field(min_length=5, max_length=120)
+    password: str = Field(min_length=1, max_length=128)
+
+
+def _public_user(user: dict) -> dict:
+    return {'id': user['id'], 'name': user['name'], 'email': user['email'], 'role': user.get('role', 'student')}
+
+
+@app.post('/api/v1/auth/register', status_code=201)
+def register_user(body: RegisterIn):
+    email = body.email.strip().lower()
+    if not re.match(r'^[^@\s]+@[^@\s]+\.[^@\s]+$', email):
+        raise HTTPException(422, 'Please enter a valid email address')
+    if users_col.find_one({'email': email}):
+        raise HTTPException(409, 'An account with this email already exists')
+    user = {
+        '_id': str(uuid.uuid4()),
+        'id': str(uuid.uuid4()),
+        'name': body.name.strip(),
+        'email': email,
+        'password_hash': hash_password(body.password),
+        'role': 'student',
+        'createdAt': datetime.now(timezone.utc),
+    }
+    users_col.insert_one(user)
+    return {'token': issue_token(user), 'user': _public_user(user)}
+
+
+@app.post('/api/v1/auth/login')
+def login_user(body: LoginIn):
+    email = body.email.strip().lower()
+    user = users_col.find_one({'email': email})
+    if not user or not verify_password(body.password, user.get('password_hash', '')):
+        raise HTTPException(401, 'Invalid email or password')
+    return {'token': issue_token(user), 'user': _public_user(user)}
+
+
+@app.post('/api/v1/auth/demo-rahul')
+def demo_rahul_login():
+    if os.getenv('DEMO_MODE', 'true').lower() != 'true':
+        raise HTTPException(503, 'Demo access is disabled')
+    email = 'rahul.sharma@example.edu'
+    user = users_col.find_one({'email': email})
+    if not user:
+        user = {
+            '_id': 'demo-rahul-sharma',
+            'id': 'demo-rahul-sharma',
+            'name': 'Rahul Sharma',
+            'email': email,
+            'password_hash': hash_password(str(uuid.uuid4())),
+            'role': 'student',
+            'createdAt': datetime.now(timezone.utc),
+        }
+        users_col.insert_one(user)
+    return {'token': issue_token(user), 'user': _public_user(user)}
+
+
+@app.get('/api/v1/auth/me')
+def current_user(authorization: str = Header(default='')):
+    if not authorization.startswith('Bearer '):
+        raise HTTPException(401, 'Not signed in')
+    payload = decode_token(authorization[7:].strip())
+    if not payload:
+        raise HTTPException(401, 'Session expired or invalid')
+    return {'user': {'id': payload['sub'], 'name': payload['name'], 'email': payload['email'], 'role': payload.get('role', 'student')}}
+
+
 @app.post('/api/v1/chat/session', response_model=SessionOut)
 def new_session():
     sid = str(uuid.uuid4())
@@ -375,6 +451,7 @@ def chat(body: MessageIn):
             clarification_q = result.clarification_question if result.requires_clarification else None
             if result.requires_clarification and not clarification_q:
                 clarification_q = 'Would you like to include all of these concerns in your plan?'
+            schedule_intent = bool(result.wants_to_schedule or re.search(r'\b(?:schedule|book|submit|create request|appointment|fix meeting)\b', text))
             return ChatOut(
                 source='gemini',
                 assistant_message=result.reply,
@@ -389,6 +466,7 @@ def chat(body: MessageIn):
                 immediate_human_support=urgent,
                 human_review_required=urgent,
                 ready_for_recommendations=bool(result.scope == 'support' and result.intents and not result.requires_clarification and not urgent),
+                wants_to_schedule=bool(schedule_intent and result.scope == 'support' and not urgent),
             )
         except Exception as exc:
             logging.getLogger(__name__).warning('Gemini request unavailable (%s, HTTP %s)', type(exc).__name__, getattr(exc, 'code', 'unknown'))
@@ -441,9 +519,25 @@ def chat(body: MessageIn):
 
     with session_lock:
         if body.session_id in sessions:
-            sessions[body.session_id]['concerns'] = [x.intent for x in found]
+            prev_concerns = sessions[body.session_id].get('concerns', [])
+            if found:
+                sessions[body.session_id]['concerns'] = [x.intent for x in found]
+        else:
+            prev_concerns = []
+
+    wants_schedule = bool(re.search(r'\b(?:schedule|book|submit|create request|appointment|fix meeting|track)\b', text))
+    if not found and wants_schedule and prev_concerns:
+        found = [Concern(intent=i, evidence='From earlier conversation') for i in prev_concerns]
 
     if not found:
+        if wants_schedule:
+            return ChatOut(
+                assistant_message='I can help schedule a support request right here. First, tell me what kind of help you need (for example: fees, studies, accommodation, or wellbeing) or pick a category in the panel.',
+                detected_intents=[],
+                requires_clarification=False,
+                quick_replies=['Schedule financial & academic help', 'I need help with fees', 'I am struggling with studies'],
+                wants_to_schedule=False,
+            )
         return ChatOut(
             assistant_message='I can help with CareBridge and university support. Choose a concern in the panel or tell me a bit more about what is happening.',
             detected_intents=[],
@@ -451,16 +545,26 @@ def chat(body: MessageIn):
             quick_replies=['I need help with fees', 'I am struggling with studies', 'I feel overwhelmed'],
         )
     labels = ', '.join(x.intent.replace('_', ' ') for x in found)
-    needs_clarify = len(found) > 1
+    needs_clarify = len(found) > 1 and not wants_schedule
+    msg = (
+        f'I prepared a quick-schedule card below for {labels}. Review your summary, check consent, and click "Schedule & Track Request" to send it straight to My Requests.'
+        if wants_schedule
+        else f'I understood {labels}. Please confirm or edit these concerns in the panel on the right, or schedule directly below.'
+    )
     return ChatOut(
-        assistant_message=f'I understood {labels}. Please confirm or edit these concerns in the panel on the right.',
+        assistant_message=msg,
         fee_deadline_days=deadline_days,
         detected_intents=found,
         requires_clarification=needs_clarify,
         clarification_question='Would you like support with all of these concerns?' if needs_clarify else None,
-        quick_replies=['Yes, support for all', 'Online support preferred', 'In-person preferred'] if needs_clarify else [],
+        quick_replies=(
+            ['Schedule & track request', 'Yes, support for all', 'Online support preferred']
+            if needs_clarify
+            else (['Schedule & track request'] if not wants_schedule else [])
+        ),
         relationships=relationships,
-        ready_for_recommendations=len(found) == 1,
+        ready_for_recommendations=len(found) == 1 or wants_schedule,
+        wants_to_schedule=wants_schedule,
     )
 
 
@@ -521,13 +625,22 @@ def demo_owner(token: str) -> str:
         raise HTTPException(401, 'A valid demo session is required') from None
 
 
+def resolve_owner(x_demo_session: str, authorization: str = '') -> str:
+    if authorization.startswith('Bearer '):
+        payload = decode_token(authorization[7:].strip())
+        if not payload:
+            raise HTTPException(401, 'Session expired or invalid. Please sign in again.')
+        return f"user:{payload['sub']}"
+    return demo_owner(x_demo_session)
+
+
 PENDING = ['Submitted', 'Awaiting review']
 POLICY_VERSION = '2.0'
 
 
 @app.post('/api/v1/journeys/generate')
-def generate_journey(body: JourneyInput, x_demo_session: str = Header(default='')):
-    owner = demo_owner(x_demo_session)
+def generate_journey(body: JourneyInput, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
+    owner = resolve_owner(x_demo_session, authorization)
     plan = build_journey(body, DEPARTMENTS)
     plan.update(id=uuid.uuid4().hex, version=1)
     journeys.insert_one({'_id': plan['id'], 'owner': owner, 'plan': plan, 'input': body.model_dump()})
@@ -542,21 +655,21 @@ def owned_journey(journey_id, owner):
 
 
 @app.get('/api/v1/journeys/{journey_id}')
-def read_journey(journey_id: str, x_demo_session: str = Header(default='')):
-    return owned_journey(journey_id, demo_owner(x_demo_session))['plan']
+def read_journey(journey_id: str, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
+    return owned_journey(journey_id, resolve_owner(x_demo_session, authorization))['plan']
 
 
 @app.get('/api/v1/journeys/{journey_id}/pathways')
-def list_pathways(journey_id: str, x_demo_session: str = Header(default='')):
-    owner = demo_owner(x_demo_session)
+def list_pathways(journey_id: str, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
+    owner = resolve_owner(x_demo_session, authorization)
     document = owned_journey(journey_id, owner)
     journey_input = JourneyInput.model_validate(document['input'])
     return {'currentStrategy': document['plan']['strategy'], 'pathways': compare_pathways(journey_input, DEPARTMENTS)}
 
 
 @app.get('/api/v1/journeys/{journey_id}/interim-support')
-def get_interim_support(journey_id: str, x_demo_session: str = Header(default='')):
-    plan = owned_journey(journey_id, demo_owner(x_demo_session))['plan']
+def get_interim_support(journey_id: str, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
+    plan = owned_journey(journey_id, resolve_owner(x_demo_session, authorization))['plan']
     return {
         'interim': plan.get('interim', []),
         'selectedInterim': plan.get('selectedInterim', []),
@@ -574,8 +687,8 @@ class PreferencesPatch(Strict):
 
 
 @app.patch('/api/v1/journeys/{journey_id}/preferences')
-def update_preferences(journey_id: str, body: PreferencesPatch, x_demo_session: str = Header(default='')):
-    owner = demo_owner(x_demo_session)
+def update_preferences(journey_id: str, body: PreferencesPatch, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
+    owner = resolve_owner(x_demo_session, authorization)
     document = owned_journey(journey_id, owner)
     if document['plan']['version'] != body.version:
         raise HTTPException(409, 'The journey changed. Refresh its current plan.')
@@ -602,8 +715,8 @@ def update_preferences(journey_id: str, body: PreferencesPatch, x_demo_session: 
 
 
 @app.post('/api/v1/journeys/{journey_id}/regenerate')
-def regenerate_journey(journey_id: str, body: JourneyInput, x_demo_session: str = Header(default='')):
-    owner = demo_owner(x_demo_session)
+def regenerate_journey(journey_id: str, body: JourneyInput, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
+    owner = resolve_owner(x_demo_session, authorization)
     document = owned_journey(journey_id, owner)
     current_version = document['plan']['version']
     plan = build_journey(body, DEPARTMENTS)
@@ -624,13 +737,13 @@ def simulate_plan(document, body):
 
 
 @app.post('/api/v1/journeys/{journey_id}/simulate')
-def simulate_journey(journey_id: str, body: PathwayInput, x_demo_session: str = Header(default='')):
-    return simulate_plan(owned_journey(journey_id, demo_owner(x_demo_session)), body)
+def simulate_journey(journey_id: str, body: PathwayInput, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
+    return simulate_plan(owned_journey(journey_id, resolve_owner(x_demo_session, authorization)), body)
 
 
 @app.post('/api/v1/journeys/{journey_id}/select-pathway')
-def select_pathway(journey_id: str, body: PathwayInput, x_demo_session: str = Header(default='')):
-    owner = demo_owner(x_demo_session)
+def select_pathway(journey_id: str, body: PathwayInput, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
+    owner = resolve_owner(x_demo_session, authorization)
     document = owned_journey(journey_id, owner)
     plan = simulate_plan(document, body)
     plan['selectedInterim'] = [
@@ -653,8 +766,8 @@ class InterimChoice(Strict):
 
 
 @app.post('/api/v1/journeys/{journey_id}/interim-support/select')
-def select_interim(journey_id: str, body: InterimChoice, x_demo_session: str = Header(default='')):
-    owner = demo_owner(x_demo_session)
+def select_interim(journey_id: str, body: InterimChoice, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
+    owner = resolve_owner(x_demo_session, authorization)
     plan = owned_journey(journey_id, owner)['plan']
     if not any(resource['id'] == body.resource_id for resource in plan['interim']):
         raise HTTPException(422, 'This resource does not match your journey')
@@ -710,8 +823,8 @@ def proposed_summary(department, days=None, confirmed_concerns=None):
 
 
 @app.post('/api/v1/privacy/preview')
-def preview_sharing(body: PreviewInput, x_demo_session: str = Header(default='')):
-    owner = demo_owner(x_demo_session)
+def preview_sharing(body: PreviewInput, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
+    owner = resolve_owner(x_demo_session, authorization)
     department = department_details(body.department_id)
     plan = None
     if body.journey_id:
@@ -722,7 +835,7 @@ def preview_sharing(body: PreviewInput, x_demo_session: str = Header(default='')
         if body.department_id not in allowed:
             raise HTTPException(422, 'Department does not belong to this support pathway')
     if body.request_id:
-        request = get_request(body.request_id, x_demo_session)
+        request = get_request(body.request_id, x_demo_session, authorization)
         source = next((a for a in request['assignments'] if a['departmentId'] == body.source_department), None)
         if not source or body.department_id not in eligible_recovery(source, request):
             raise HTTPException(409, 'This recovery alternative is unavailable')
@@ -743,11 +856,11 @@ class SharingApproval(PreviewInput, ApprovalInput):
 
 
 @app.post('/api/v1/privacy/approve')
-def approve_sharing(body: SharingApproval, x_demo_session: str = Header(default='')):
+def approve_sharing(body: SharingApproval, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
     if not body.consent or not body.summary.strip():
         raise HTTPException(422, 'Explicit consent is required')
-    preview = preview_sharing(PreviewInput.model_validate(body.model_dump(include=set(PreviewInput.model_fields))), x_demo_session)
-    owner = demo_owner(x_demo_session)
+    preview = preview_sharing(PreviewInput.model_validate(body.model_dump(include=set(PreviewInput.model_fields))), x_demo_session, authorization)
+    owner = resolve_owner(x_demo_session, authorization)
     approval = body.model_dump(exclude={'consent'})
     approval.update(
         owner=owner,
@@ -800,10 +913,10 @@ def new_assignment(department, summary, now, consent=None):
 
 
 @app.post('/api/v1/requests', status_code=201)
-def create_request(body: RequestIn, x_demo_session: str = Header(default='')):
+def create_request(body: RequestIn, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
     if not body.consent:
         raise HTTPException(422, 'Explicit consent is required')
-    owner = demo_owner(x_demo_session)
+    owner = resolve_owner(x_demo_session, authorization)
     allowed = {d['id'] for d in DEPARTMENTS}
     if not body.summaries or any(d not in allowed or not 1 <= len(s.strip()) <= 400 for d, s in body.summaries.items()):
         raise HTTPException(422, 'Select valid departments and supply their approved summaries')
@@ -846,13 +959,13 @@ def create_request(body: RequestIn, x_demo_session: str = Header(default='')):
 
 
 @app.get('/api/v1/requests')
-def list_requests(x_demo_session: str = Header(default='')):
-    return list(collection.find({'owner': demo_owner(x_demo_session)}, {'_id': 0, 'owner': 0}).sort('createdAt', -1))
+def list_requests(x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
+    return list(collection.find({'owner': resolve_owner(x_demo_session, authorization)}, {'_id': 0, 'owner': 0}).sort('createdAt', -1))
 
 
 @app.get('/api/v1/requests/{request_id}')
-def get_request(request_id: str, x_demo_session: str = Header(default='')):
-    scope = {'owner': demo_owner(x_demo_session), 'id': request_id}
+def get_request(request_id: str, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
+    scope = {'owner': resolve_owner(x_demo_session, authorization), 'id': request_id}
     check_deadlines(scope, datetime.now(timezone.utc))
     request = collection.find_one(scope, {'_id': 0, 'owner': 0})
     if request is None:
@@ -861,14 +974,14 @@ def get_request(request_id: str, x_demo_session: str = Header(default='')):
 
 
 @app.get('/api/v1/requests/{request_id}/timeline')
-def request_timeline(request_id: str, x_demo_session: str = Header(default='')):
-    request = get_request(request_id, x_demo_session)
+def request_timeline(request_id: str, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
+    request = get_request(request_id, x_demo_session, authorization)
     return [{'departmentId': assignment['departmentId'], 'events': assignment.get('events', [])} for assignment in request['assignments']]
 
 
 @app.get('/api/v1/requests/{request_id}/sharing-records')
-def sharing_records(request_id: str, x_demo_session: str = Header(default='')):
-    request = get_request(request_id, x_demo_session)
+def sharing_records(request_id: str, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
+    request = get_request(request_id, x_demo_session, authorization)
     records = []
     for assignment in request['assignments']:
         dept = next((d for d in DEPARTMENTS if d['id'] == assignment['departmentId']), None)
@@ -957,13 +1070,13 @@ def update_assignment(request_id: str, department_id: str, body: AssignmentUpdat
 
 
 @app.post('/api/v1/requests/{request_id}/assignments/{department_id}/follow-up')
-def follow_up(request_id: str, department_id: str, x_demo_session: str = Header(default='')):
+def follow_up(request_id: str, department_id: str, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
     now = datetime.now(timezone.utc)
     target = timedelta(minutes=int(os.getenv('DEMO_FOLLOW_UP_WAIT_MINUTES', '0')))
     cooldown = timedelta(minutes=int(os.getenv('DEMO_FOLLOW_UP_COOLDOWN_MINUTES', '30')))
     updated = collection.find_one_and_update(
         {
-            'owner': demo_owner(x_demo_session),
+            'owner': resolve_owner(x_demo_session, authorization),
             'id': request_id,
             'createdAt': {'$lte': now - target},
             'assignments': {
@@ -1046,8 +1159,8 @@ def eligible_recovery(assignment, request):
 
 
 @app.get('/api/v1/requests/{request_id}/assignments/{department_id}/recovery-options')
-def recovery_options(request_id: str, department_id: str, x_demo_session: str = Header(default='')):
-    request = get_request(request_id, x_demo_session)
+def recovery_options(request_id: str, department_id: str, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
+    request = get_request(request_id, x_demo_session, authorization)
     source = next((a for a in request['assignments'] if a['departmentId'] == department_id), None)
     if not source:
         raise HTTPException(404, 'Assignment not found')
@@ -1078,14 +1191,14 @@ class RecoveryApproval(ApprovalInput):
 
 
 @app.post('/api/v1/requests/{request_id}/assignments/{department_id}/recovery')
-def recover_assignment(request_id: str, department_id: str, body: RecoveryApproval, x_demo_session: str = Header(default='')):
-    request = get_request(request_id, x_demo_session)
+def recover_assignment(request_id: str, department_id: str, body: RecoveryApproval, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
+    request = get_request(request_id, x_demo_session, authorization)
     source = next((a for a in request['assignments'] if a['departmentId'] == department_id), None)
     if not source or body.department_id not in eligible_recovery(source, request):
         raise HTTPException(409, 'This recovery option is unavailable')
     if not body.consent:
         raise HTTPException(422, 'Fresh consent is required')
-    owner = demo_owner(x_demo_session)
+    owner = resolve_owner(x_demo_session, authorization)
     consent = verify_approval(body.approval_id, owner, body.department_id, body.summary, request_id=request_id, source=department_id)
     now = datetime.now(timezone.utc)
     new = new_assignment(body.department_id, body.summary, now, consent)
@@ -1147,16 +1260,16 @@ def recover_assignment(request_id: str, department_id: str, body: RecoveryApprov
     )
     if not result.modified_count:
         raise HTTPException(409, 'This recovery option has already been used or is no longer available')
-    return get_request(request_id, x_demo_session)
+    return get_request(request_id, x_demo_session, authorization)
 
 
 @app.post('/api/v1/requests/{request_id}/assignments/{department_id}/human-review')
-def request_human_review(request_id: str, department_id: str, x_demo_session: str = Header(default='')):
+def request_human_review(request_id: str, department_id: str, x_demo_session: str = Header(default=''), authorization: str = Header(default='')):
     now = datetime.now(timezone.utc)
     result = collection.update_one(
         {
             'id': request_id,
-            'owner': demo_owner(x_demo_session),
+            'owner': resolve_owner(x_demo_session, authorization),
             'assignments': {
                 '$elemMatch': {
                     'departmentId': department_id,
@@ -1172,4 +1285,4 @@ def request_human_review(request_id: str, department_id: str, x_demo_session: st
     )
     if not result.modified_count:
         raise HTTPException(409, 'Human review is already requested or unavailable')
-    return get_request(request_id, x_demo_session)
+    return get_request(request_id, x_demo_session, authorization)

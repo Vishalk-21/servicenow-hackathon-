@@ -35,6 +35,7 @@ class StudentReply(BaseModel):
     clarification_question: str | None = Field(default=None, max_length=240)
     quick_replies: list[str] = Field(default_factory=list, max_length=4)
     relationships: list[ConcernRelationship] = Field(default_factory=list, max_length=4)
+    wants_to_schedule: bool = False
 
 
 class DepartmentSummaryOut(BaseModel):
@@ -65,6 +66,8 @@ def generate_reply(message: str, history: list[dict], departments: list[dict]) -
         'and direct the student to immediate human help in their language, with no phone numbers and no claim that anyone was contacted. '
         'For support messages, extract all applicable categories and ask at most one short clarification question when helpful '
         '(setting requires_clarification=true, clarification_question, and 2-3 concise quick_replies). '
+        'Set wants_to_schedule=true when the student asks to schedule, book an appointment, submit a request, or start support right now, '
+        'and remind them to confirm their summary and consent in the card below (never claim an appointment is already booked). '
         'Extract fee_deadline_days only when the student explicitly states a relative fee payment deadline in days. '
         'Extract relationships only when the student explicitly states one concern is affecting another. '
         'The student always confirms concerns, deadlines, and relationships in the interface.'

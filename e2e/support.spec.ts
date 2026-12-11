@@ -132,3 +132,28 @@ test('4-strategy comparison, Support Map list view, and sharing receipts', async
   await page.getByRole('link', {name: 'Track My Request'}).click();
   await expect(page.getByText('Privacy sharing records & consent receipts')).toBeVisible();
 });
+
+test('student registers, schedules via chatbot, and sees request in My Requests', async ({page}) => {
+  await page.goto('/register');
+  const email = `e2e-${Date.now()}@example.edu`;
+  await page.getByLabel('Full name').fill('Priya Nair');
+  await page.getByLabel('University email').fill(email);
+  await page.getByLabel('Password', {exact: true}).fill('secret123');
+  await page.getByLabel('Confirm password').fill('secret123');
+  await page.getByRole('button', {name: 'Create Account'}).click();
+  await expect(page).toHaveURL(/\/requests$/);
+  await expect(page.getByRole('link', {name: /Priya/})).toBeVisible();
+
+  await page.goto('/support');
+  await page.getByRole('textbox', {name: 'Tell us what is happening'}).fill(
+    'Please schedule support for my fees and academic studies.',
+  );
+  await page.getByRole('button', {name: 'Send message'}).click();
+  await expect(page.getByText('Quick-Schedule & Track Request')).toBeVisible();
+  await page.getByText('I agree to share these approved summaries with the selected services.').click();
+  await page.getByRole('button', {name: 'Schedule & Track Request'}).click();
+  await expect(page.getByText(/Scheduled in Track Section: CB-/)).toBeVisible();
+  await page.getByRole('link', {name: 'View All My Requests'}).click();
+  await expect(page).toHaveURL(/\/requests$/);
+  await expect(page.getByRole('heading', {name: /CB-2026-/})).toBeVisible();
+});

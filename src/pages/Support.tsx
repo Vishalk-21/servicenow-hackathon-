@@ -2,28 +2,34 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Bot,
+  CalendarCheck2,
   CalendarClock,
+  CheckCircle2,
   ChevronRight,
   GitBranch,
+  LockKeyhole,
   Plus,
   Send,
   ShieldCheck,
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { PageTitle, UrgentPanel } from '../components';
+import { toast } from 'sonner';
+import { getDepartmentMeta, PageTitle, UrgentPanel } from '../components';
 import { concernLabels, Intent } from '../data';
+import type { Plan } from '../Journey';
 import { offlineChat } from '../offlineChat';
 import { requestApi } from '../requestApi';
 import { rankServices } from '../routing';
 import { useApp } from '../store';
+import type { Request } from '../store';
 
 const starters = [
   "I'm struggling academically.",
   'I need financial help.',
   "I'm feeling overwhelmed.",
   'I have accommodation concerns.',
-  "I'm not sure where to start.",
+  'Schedule support for my fees and studies.',
 ];
 
 const RAHUL_PROMPT =
@@ -39,6 +45,16 @@ type ChatReply = {
   quick_replies?: string[];
   relationships?: { source_intent: string; target_intent: string; note: string }[];
   immediate_human_support: boolean;
+  wants_to_schedule?: boolean;
+};
+
+type ScheduleDraft = {
+  plan: Plan;
+  summaries: Record<string, string>;
+  includeDeadline: boolean;
+  consent: boolean;
+  submitting: boolean;
+  error: string;
 };
 
 export default function Support() {
@@ -50,6 +66,8 @@ export default function Support() {
   const [busy, setBusy] = useState(false);
   const [quickReplies, setQuickReplies] = useState<string[]>([]);
   const [sourceTag, setSourceTag] = useState<'gemini' | 'fallback' | null>(null);
+  const [scheduleDraft, setScheduleDraft] = useState<ScheduleDraft | null>(null);
+  const [scheduledRequest, setScheduledRequest] = useState<Request | null>(null);
   const sending = useRef(false);
   const session = useRef<string | null>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -66,13 +84,94 @@ export default function Support() {
     s.selected.every((id) => matches.some((service) => service.id === id)) &&
     s.concerns.every((intent) => matches.some((service) => s.selected.includes(service.id) && service.intents.includes(intent)));
 
+  async function openChatScheduler(overrideConcerns?: Intent[], deadlineDays?: number | null) {
+    const activeConcerns = overrideConcerns?.length ? overrideConcerns : useApp.getState().concerns;
+    if (!activeConcerns.length) return;
+    setScheduledRequest(null);
+    const activeDeadline = deadlineDays !== undefined ? deadlineDays : useApp.getState().feeDeadline;
+    try {
+      const plan = await requestApi<Plan>('/journeys/generate', 'POST', {
+        concerns: activeConcerns,
+        preference: useApp.getState().preference,
+        fee_deadline_days: activeDeadline,
+        relationships: useApp.getState().relationships,
+      });
+      useApp.getState().setPlan(plan);
+      useApp.getState().setSelected(plan.actions.map((a) => a.id));
+      const includeDeadline = Boolean(activeDeadline);
+      const previews = await Promise.all(
+        plan.actions.map(async (action) => {
+          const prev = await requestApi<{ summary: string }>('/privacy/preview', 'POST', {
+            department_id: action.id,
+            journey_id: plan.id,
+            include_deadline: includeDeadline,
+          });
+          return [action.id, prev.summary] as const;
+        }),
+      );
+      setScheduleDraft({
+        plan,
+        summaries: Object.fromEntries(previews),
+        includeDeadline,
+        consent: false,
+        submitting: false,
+        error: '',
+      });
+    } catch (cause) {
+      toast.error((cause as Error).message);
+    }
+  }
+
+  async function confirmChatSchedule() {
+    if (!scheduleDraft || !scheduleDraft.consent || scheduleDraft.submitting) return;
+    setScheduleDraft((d) => (d ? { ...d, submitting: true, error: '' } : d));
+    try {
+      const deptIds = scheduleDraft.plan.actions.map((a) => a.id);
+      const approvals = Object.fromEntries(
+        await Promise.all(
+          deptIds.map(async (id) => [
+            id,
+            (
+              await requestApi<{ approvalId: string }>('/privacy/approve', 'POST', {
+                department_id: id,
+                journey_id: scheduleDraft.plan.id,
+                include_deadline: scheduleDraft.includeDeadline,
+                summary: scheduleDraft.summaries[id],
+                consent: true,
+              })
+            ).approvalId,
+          ]),
+        ),
+      );
+      const created = await requestApi<Request>('/requests', 'POST', {
+        idempotency_key: crypto.randomUUID(),
+        consent: true,
+        journey_id: scheduleDraft.plan.id,
+        journey_version: scheduleDraft.plan.version,
+        summaries: scheduleDraft.summaries,
+        approvals,
+      });
+      useApp.getState().addRequest(created);
+      setScheduleDraft(null);
+      setScheduledRequest(created);
+      s.addMessage({
+        role: 'assistant',
+        text: `Your support request ${created.id} has been scheduled and added to My Requests. You can track every department update below.`,
+      });
+      toast.success(`Request ${created.id} scheduled! View it in My Requests.`);
+    } catch (cause) {
+      setScheduleDraft((d) => (d ? { ...d, submitting: false, error: (cause as Error).message } : d));
+    }
+  }
+
   function applyReply(
     reply: string,
     intents: Intent[],
     needsHumanSupport: boolean,
     replies: string[] = [],
     rels: { source_intent: string; target_intent: string; note: string }[] = [],
-  ) {
+  ): Intent[] {
+    let nextConcerns = useApp.getState().concerns;
     if (needsHumanSupport) {
       setUrgent(true);
       setQuickReplies([]);
@@ -81,9 +180,8 @@ export default function Support() {
         const current = useApp.getState().concerns;
         const optional = intents.length > 1 && intents.includes('mental_wellbeing') && !current.includes('mental_wellbeing');
         if (optional) setOptionalWellbeing(true);
-        useApp
-          .getState()
-          .setConcerns([...new Set([...current, ...intents.filter((intent) => !optional || intent !== 'mental_wellbeing')])]);
+        nextConcerns = [...new Set([...current, ...intents.filter((intent) => !optional || intent !== 'mental_wellbeing')])];
+        useApp.getState().setConcerns(nextConcerns);
       }
       if (rels.length) {
         useApp.getState().setRelationships(rels);
@@ -91,13 +189,19 @@ export default function Support() {
       setQuickReplies(replies);
     }
     s.addMessage({ role: 'assistant', text: reply });
+    return nextConcerns;
   }
 
   async function submit(value = text) {
     const message = value.trim();
     if (!message || sending.current || urgent) return;
 
-    // Handle local quick-reply shortcuts cleanly
+    if (message === 'Schedule & track request') {
+      s.addMessage({ role: 'student', text: message });
+      setQuickReplies([]);
+      await openChatScheduler();
+      return;
+    }
     if (message === 'Yes, support for all') {
       if (optionalWellbeing && !s.concerns.includes('mental_wellbeing')) {
         s.toggleConcern('mental_wellbeing');
@@ -105,9 +209,9 @@ export default function Support() {
       s.addMessage({ role: 'student', text: message });
       s.addMessage({
         role: 'assistant',
-        text: 'Confirmed — I have included all relevant support areas in your panel. You can build your support journey whenever you are ready.',
+        text: 'Confirmed — I have included all relevant support areas. You can schedule your request right here or explore the full Support Map.',
       });
-      setQuickReplies([]);
+      setQuickReplies(['Schedule & track request']);
       return;
     }
     if (message === 'Online support preferred' || message === 'In-person preferred') {
@@ -116,9 +220,9 @@ export default function Support() {
       s.addMessage({ role: 'student', text: message });
       s.addMessage({
         role: 'assistant',
-        text: `Got it — I've set your support preference to ${pref}. Click "Find my support" to view your personalized Support Map.`,
+        text: `Got it — I've set your support preference to ${pref}. Click "Schedule & track request" or "Find my support" to continue.`,
       });
-      setQuickReplies([]);
+      setQuickReplies(['Schedule & track request']);
       return;
     }
 
@@ -129,11 +233,15 @@ export default function Support() {
     setText('');
 
     const local = offlineChat(message);
+    let detectedDeadline: number | null = null;
     const deadline = message.match(/(?:deadline|due).{0,25}?\b(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten)\s+days?\b/i);
     if (deadline && /fees?|payment|financial/i.test(message)) {
       const words = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
       const days = Number(deadline[1]) || words.indexOf(deadline[1].toLowerCase()) + 1;
-      if (days > 0 && days <= 365) setSuggestedDeadline(days);
+      if (days > 0 && days <= 365) {
+        detectedDeadline = days;
+        setSuggestedDeadline(days);
+      }
     }
 
     if (local.urgent) {
@@ -158,17 +266,40 @@ export default function Support() {
         .filter((intent): intent is Intent => Object.hasOwn(concernLabels, intent));
       if (request.signal.aborted) return;
       setSourceTag(reply.source);
-      if (reply.fee_deadline_days) setSuggestedDeadline(reply.fee_deadline_days);
+      if (reply.fee_deadline_days) {
+        detectedDeadline = reply.fee_deadline_days;
+        setSuggestedDeadline(reply.fee_deadline_days);
+      }
+      let nextConcerns: Intent[];
       if (reply.source === 'fallback' && !reply.immediate_human_support) {
-        applyReply(local.reply, [...new Set([...intents, ...local.intents])], false, reply.quick_replies ?? [], reply.relationships ?? []);
+        nextConcerns = applyReply(
+          reply.wants_to_schedule ? reply.assistant_message : local.reply,
+          [...new Set([...intents, ...local.intents])],
+          false,
+          reply.quick_replies ?? [],
+          reply.relationships ?? [],
+        );
       } else {
-        applyReply(reply.assistant_message, intents, reply.immediate_human_support, reply.quick_replies ?? [], reply.relationships ?? []);
+        nextConcerns = applyReply(
+          reply.assistant_message,
+          intents,
+          reply.immediate_human_support,
+          reply.quick_replies ?? [],
+          reply.relationships ?? [],
+        );
+      }
+      if (reply.wants_to_schedule && nextConcerns.length > 0 && !reply.immediate_human_support) {
+        if (detectedDeadline) s.setFeeDeadline(detectedDeadline);
+        await openChatScheduler(nextConcerns, detectedDeadline);
       }
     } catch {
       if (!request.signal.aborted) {
         session.current = null;
         setSourceTag('fallback');
-        applyReply(local.reply, local.intents, false);
+        const nextConcerns = applyReply(local.reply, local.intents, false, local.intents.length ? ['Schedule & track request'] : []);
+        if (/\b(?:schedule|book|submit|appointment)\b/i.test(message) && nextConcerns.length > 0) {
+          await openChatScheduler(nextConcerns, detectedDeadline);
+        }
       }
     } finally {
       if (controller.current === request) {
@@ -203,6 +334,8 @@ export default function Support() {
     setOptionalWellbeing(false);
     setQuickReplies([]);
     setSourceTag(null);
+    setScheduleDraft(null);
+    setScheduledRequest(null);
     setText('');
     s.reset();
   }
@@ -210,7 +343,10 @@ export default function Support() {
   return (
     <main className="page supportpage">
       <div className="container">
-        <PageTitle title="Let's find the right support" subtitle="Share only what you're comfortable with. You control every concern before routing." />
+        <PageTitle
+          title="Let's find the right support"
+          subtitle="Share only what you're comfortable with—or ask the assistant to schedule & track a request right here."
+        />
         <div className="supportgrid">
           <aside className="card side">
             <button className="btn primary" style={{ width: '100%' }} onClick={resetJourney}>
@@ -237,12 +373,15 @@ export default function Support() {
                 : !s.concerns.length
                   ? 'Describe a concern or add one to unlock recommendations.'
                   : !canReview
-                    ? 'Select services in Recommend to unlock Review and Submit.'
+                    ? 'Select services in Recommend or quick-schedule in chat.'
                     : 'Review your summaries and give consent before submitting.'}
             </p>
             <hr style={{ borderColor: '#E2E8F0', margin: '16px 0' }} />
             <Link className="sideitem" to="/services">
               Browse services directly
+            </Link>
+            <Link className="sideitem" to="/requests">
+              Track My Requests
             </Link>
             <Link className="sideitem" to="/resources">
               <ShieldCheck size={17} /> Human support
@@ -264,14 +403,13 @@ export default function Support() {
               )}
             </div>
             <div className="notice">
-              Write in English, Hindi, or Hinglish. Google Gemini may process messages you send. Please use fictional
-              details.
+              Write in English, Hindi, or Hinglish. Ask to schedule anytime to create a trackable request in My Requests.
             </div>
             <div className="messages" aria-live="polite">
               {s.messages.map((m, i) => (
                 <div key={i} className={`msg ${m.role === 'student' ? 'studentmsg' : ''}`}>
                   <span className="avatar" aria-hidden="true">
-                    {m.role === 'assistant' ? <Bot size={18} /> : <span>RS</span>}
+                    {m.role === 'assistant' ? <Bot size={18} /> : <span>{s.user ? s.user.name.slice(0, 2).toUpperCase() : 'RS'}</span>}
                   </span>
                   <div className="bubblemsg">{m.text}</div>
                 </div>
@@ -288,6 +426,101 @@ export default function Support() {
                         {x}
                       </button>
                     ))}
+                  </div>
+                </div>
+              )}
+
+              {scheduleDraft && (
+                <div className="explain" style={{ background: '#FAFEFA', border: '1.5px solid #86EFAC', padding: 18 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+                    <strong style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 15 }}>
+                      <CalendarCheck2 size={18} color="#15803D" /> Quick-Schedule &amp; Track Request
+                    </strong>
+                    <span className="tag">Consent-gated</span>
+                  </div>
+                  <p className="muted" style={{ fontSize: 13, margin: '0 0 12px' }}>
+                    Review the minimum-necessary summary for each matched service before sending to My Requests:
+                  </p>
+
+                  {scheduleDraft.plan.actions.map((action) => (
+                    <div key={action.id} style={{ marginBottom: 12 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>
+                        <span>{getDepartmentMeta(action.id)?.name ?? action.title}</span>
+                        <span className="muted">Simulated wait: {action.waitDays}d · {action.mode}</span>
+                      </div>
+                      <textarea
+                        className="textarea"
+                        style={{ minHeight: 68, fontSize: 13 }}
+                        maxLength={400}
+                        value={scheduleDraft.summaries[action.id] ?? ''}
+                        disabled={scheduleDraft.submitting}
+                        onChange={(e) =>
+                          setScheduleDraft((d) =>
+                            d
+                              ? {
+                                  ...d,
+                                  consent: false,
+                                  summaries: { ...d.summaries, [action.id]: e.target.value },
+                                }
+                              : d,
+                          )
+                        }
+                      />
+                    </div>
+                  ))}
+
+                  <label className="check" style={{ marginBottom: 12 }}>
+                    <input
+                      type="checkbox"
+                      checked={scheduleDraft.consent}
+                      disabled={scheduleDraft.submitting}
+                      onChange={(e) => setScheduleDraft((d) => (d ? { ...d, consent: e.target.checked } : d))}
+                    />
+                    <span>I agree to share these approved summaries with the selected services.</span>
+                  </label>
+
+                  {scheduleDraft.error && (
+                    <p role="alert" style={{ color: '#B91C1C', fontSize: 13 }}>
+                      {scheduleDraft.error}
+                    </p>
+                  )}
+
+                  <div className="chips">
+                    <button
+                      type="button"
+                      className="btn primary sm"
+                      disabled={!scheduleDraft.consent || scheduleDraft.submitting}
+                      onClick={() => void confirmChatSchedule()}
+                    >
+                      <LockKeyhole size={14} /> {scheduleDraft.submitting ? 'Scheduling…' : 'Schedule & Track Request'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn secondary sm"
+                      disabled={scheduleDraft.submitting}
+                      onClick={() => nav('/recommendations')}
+                    >
+                      Open Support Map instead
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {scheduledRequest && (
+                <div className="explain" style={{ background: '#DCFCE7', borderColor: '#86EFAC', padding: 16 }}>
+                  <strong style={{ display: 'flex', alignItems: 'center', gap: 7, color: '#166534' }}>
+                    <CheckCircle2 size={18} /> Scheduled in Track Section: {scheduledRequest.id}
+                  </strong>
+                  <p style={{ margin: '6px 0 12px', fontSize: 13, color: '#14532D' }}>
+                    Services: {scheduledRequest.assignments.map((a) => getDepartmentMeta(a.departmentId)?.name ?? a.departmentId).join(', ')}.
+                  </p>
+                  <div className="chips">
+                    <Link className="btn primary sm" to={`/requests/${scheduledRequest.id}`}>
+                      Track Live Status
+                    </Link>
+                    <Link className="btn secondary sm" to="/requests">
+                      View All My Requests
+                    </Link>
                   </div>
                 </div>
               )}
@@ -319,7 +552,7 @@ export default function Support() {
                 value={text}
                 maxLength={1000}
                 aria-label="Tell us what is happening"
-                placeholder="Tell us what's on your mind…"
+                placeholder="Tell us what's on your mind, or say 'Schedule my support request'…"
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
@@ -416,7 +649,10 @@ export default function Support() {
             )}
 
             {optionalWellbeing && (
-              <div className="notice" style={{ borderRadius: 10, marginBottom: 12, background: '#F5F3FF', color: '#5B21B6', borderColor: '#DDD6FE' }}>
+              <div
+                className="notice"
+                style={{ borderRadius: 10, marginBottom: 12, background: '#F5F3FF', color: '#5B21B6', borderColor: '#DDD6FE' }}
+              >
                 <label className="check" style={{ fontSize: 13 }}>
                   <input
                     type="checkbox"
@@ -448,6 +684,16 @@ export default function Support() {
             >
               Find my support <ChevronRight size={17} />
             </button>
+            {canRecommend && (
+              <button
+                type="button"
+                className="btn secondary"
+                style={{ width: '100%', marginTop: 8 }}
+                onClick={() => void openChatScheduler()}
+              >
+                <CalendarCheck2 size={16} /> Quick-schedule in chat
+              </button>
+            )}
           </aside>
         </div>
       </div>
