@@ -142,9 +142,11 @@ test('student registers, schedules via chatbot, and sees request in My Requests'
   await page.getByLabel('Confirm password').fill('secret123');
   await page.getByRole('button', {name: 'Create Account'}).click();
   await expect(page).toHaveURL(/\/requests$/);
-  await expect(page.getByRole('link', {name: /Priya/})).toBeVisible();
+  await expect(page.getByRole('link', {name: 'Student profile: Priya Nair'})).toBeVisible();
 
   await page.goto('/support');
+  await expect(page.getByText('Signed in: Priya Nair')).toBeVisible();
+  await expect(page.getByText("Try Rahul's Demo Scenario")).not.toBeVisible();
   await page.getByRole('textbox', {name: 'Tell us what is happening'}).fill(
     'Please schedule support for my fees and academic studies.',
   );
@@ -156,4 +158,7 @@ test('student registers, schedules via chatbot, and sees request in My Requests'
   await page.getByRole('link', {name: 'View All My Requests'}).click();
   await expect(page).toHaveURL(/\/requests$/);
   await expect(page.getByRole('heading', {name: /CB-2026-/})).toBeVisible();
+  await page.getByRole('link', {name: /View details/}).first().click();
+  await expect(page.locator('.map-canvas')).toContainText('Priya Nair');
+  await expect(page.locator('.map-canvas')).not.toContainText('Rahul Sharma');
 });

@@ -71,12 +71,28 @@ export const useApp = create<State>()(
       user: getAuthUser(),
       setAuth: async (token, user) => {
         setAuthSession(token, user);
-        set({ user });
+        set({
+          user,
+          messages: initial,
+          plan: null,
+          feeDeadline: null,
+          relationships: [],
+          concerns: [],
+          selected: [],
+        });
         await get().loadRequests();
       },
       logout: async () => {
         clearAuthSession();
-        set({ user: null });
+        set({
+          user: null,
+          messages: initial,
+          plan: null,
+          feeDeadline: null,
+          relationships: [],
+          concerns: [],
+          selected: [],
+        });
         await get().loadRequests();
       },
       messages: initial,

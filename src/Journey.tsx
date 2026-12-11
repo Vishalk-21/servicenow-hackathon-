@@ -187,6 +187,7 @@ export function SupportMap({
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const [paths, setPaths] = useState<{ source: string; target: string; type: string; d: string }[]>([]);
   const reducedMotion = useReducedMotion();
+  const user = useApp((s) => s.user);
 
   const nodes: Node[] = useMemo(() => {
     const base = plan.nodes.map((node) =>
@@ -399,7 +400,7 @@ export function SupportMap({
                         {group === 'student' && (
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
                             <UserRound size={15} color="#81CF62" />
-                            <span style={{ fontSize: 11, color: '#C4EFB6' }}>Rahul Sharma</span>
+                            <span style={{ fontSize: 11, color: '#C4EFB6' }}>{user?.name ?? 'Student (Demo)'}</span>
                           </div>
                         )}
                         {node.title}
@@ -527,6 +528,7 @@ export function JourneyPlanner() {
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
   const reducedMotion = useReducedMotion();
+  const user = useApp((s) => s.user);
 
   useEffect(() => {
     if (!concerns.length) return;

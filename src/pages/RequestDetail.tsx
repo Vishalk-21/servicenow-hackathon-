@@ -19,6 +19,7 @@ type SharingRecord = {
 export default function RequestDetail() {
   const { requestId } = useParams();
   const request = useApp((s) => s.requests.find((item) => item.id === requestId));
+  const user = useApp((s) => s.user);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [sharing, setSharing] = useState<SharingRecord[] | null>(null);
@@ -100,7 +101,7 @@ export default function RequestDetail() {
             </p>
             <h1>{request.id}</h1>
             <p>
-              Created {new Date(request.createdAt).toLocaleString()} · {acknowledged}/{request.assignments.length} acknowledged · Fictional university demo
+              Created {new Date(request.createdAt).toLocaleString()} · {acknowledged}/{request.assignments.length} acknowledged · {user ? user.name : 'Fictional university demo'}
             </p>
             <button
               type="button"

@@ -81,7 +81,7 @@ export function Navbar() {
           <Link className="icon-btn" to="/resources" aria-label="Help and human support" title="Help & Human Support">
             <HelpCircle size={20} />
           </Link>
-          <span className="demo">DEMO</span>
+          {(!user || user.email === 'rahul.sharma@example.edu') && <span className="demo">DEMO</span>}
           <Link className="btn primary sm" to="/support">
             Get Support
           </Link>
@@ -119,6 +119,7 @@ export function Navbar() {
 }
 
 export function Footer() {
+  const user = useApp((s) => s.user);
   return (
     <footer className="footer">
       <div className="container">
@@ -151,7 +152,7 @@ export function Footer() {
               <Link to="/resources">Human Assistance</Link>
             </p>
             <p>
-              <Link to="/login">Demo Persona (Rahul)</Link>
+              <Link to="/login">{user ? `${user.name} (Account)` : 'Student Sign In / Register'}</Link>
             </p>
           </div>
           <div>
@@ -296,6 +297,8 @@ export function PageTitle({
   subtitle: string;
   step?: number;
 }) {
+  const user = useApp((s) => s.user);
+  const isCustomUser = Boolean(user && user.email !== 'rahul.sharma@example.edu');
   return (
     <>
       <div className="pagehead">
@@ -305,7 +308,7 @@ export function PageTitle({
             {subtitle}
           </p>
         </div>
-        <span className="demo">FICTIONAL DEMONSTRATION</span>
+        {isCustomUser ? <span className="tag">Signed in: {user!.name}</span> : <span className="demo">FICTIONAL DEMONSTRATION</span>}
       </div>
       {step && <Progress step={step} />}
     </>
@@ -314,8 +317,10 @@ export function PageTitle({
 
 export function HeroIllustration() {
   const reduced = useReducedMotion();
+  const user = useApp((s) => s.user);
+  const heroLabel = user ? `${user.name.split(' ')[0]} · Active` : 'Rahul · Y2';
   return (
-    <div className="heroart" role="img" aria-label="Illustration of Rahul Sharma connected to coordinated academic, financial, wellbeing, and welfare support">
+    <div className="heroart" role="img" aria-label={`Illustration of ${user ? user.name : 'a student'} connected to coordinated academic, financial, wellbeing, and welfare support`}>
       <div className="heroart-header">
         <span className="heroart-pill">
           <Sparkles size={14} color="#15803D" />
@@ -382,7 +387,7 @@ export function HeroIllustration() {
             <path d="M22 84c0-14 11-22 26-22s26 8 26 22" fill="#81CF62" />
             <rect x="18" y="80" width="60" height="18" rx="9" fill="#0B1F2E" />
             <text x="48" y="92" textAnchor="middle" fill="#EAF7E6" fontSize="10" fontWeight="700" fontFamily="Inter, sans-serif">
-              Rahul · Y2
+              {heroLabel}
             </text>
           </g>
 

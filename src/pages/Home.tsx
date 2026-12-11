@@ -13,9 +13,11 @@ import {
 import { motion, useReducedMotion } from 'framer-motion';
 import { Link } from 'react-router-dom';
 import { Footer, HeroIllustration, Navbar, ServiceCard } from '../components';
+import { useApp } from '../store';
 
 export default function Home() {
   const reduced = useReducedMotion();
+  const user = useApp((s) => s.user);
 
   return (
     <>
@@ -46,7 +48,7 @@ export default function Home() {
                 Explore University Services
               </Link>
               <Link className="btn ghost" to="/support?demo=rahul">
-                <Sparkles size={16} /> Try Rahul&apos;s Demo
+                <Sparkles size={16} /> {user && user.email !== 'rahul.sharma@example.edu' ? 'Quick Guided Demo' : "Try Rahul's Demo"}
               </Link>
             </div>
             <div className="trust">

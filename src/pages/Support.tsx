@@ -409,7 +409,20 @@ export default function Support() {
               {s.messages.map((m, i) => (
                 <div key={i} className={`msg ${m.role === 'student' ? 'studentmsg' : ''}`}>
                   <span className="avatar" aria-hidden="true">
-                    {m.role === 'assistant' ? <Bot size={18} /> : <span>{s.user ? s.user.name.slice(0, 2).toUpperCase() : 'RS'}</span>}
+                    {m.role === 'assistant' ? (
+                      <Bot size={18} />
+                    ) : (
+                      <span>
+                        {s.user
+                          ? s.user.name
+                              .split(/\s+/)
+                              .map((part) => part[0])
+                              .join('')
+                              .slice(0, 2)
+                              .toUpperCase()
+                          : 'ST'}
+                      </span>
+                    )}
                   </span>
                   <div className="bubblemsg">{m.text}</div>
                 </div>
@@ -419,7 +432,8 @@ export default function Support() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   <div className="chips">
                     <button className="chip demo-chip" onClick={() => void submit(RAHUL_PROMPT)}>
-                      <Sparkles size={14} /> Try Rahul&apos;s Demo Scenario
+                      <Sparkles size={14} />{' '}
+                      {s.user && s.user.email !== 'rahul.sharma@example.edu' ? 'Try Guided Example' : "Try Rahul's Demo Scenario"}
                     </button>
                     {starters.map((x) => (
                       <button className="chip" key={x} onClick={() => void submit(x)}>
