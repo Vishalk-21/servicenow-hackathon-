@@ -254,7 +254,7 @@ export default function Support() {
 
     const request = new AbortController();
     controller.current = request;
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(18000)]);
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(28000)]);
     try {
       if (!session.current) {
         const created = await requestApi<{ session_id: string }>('/chat/session', 'POST', undefined, undefined, signal);

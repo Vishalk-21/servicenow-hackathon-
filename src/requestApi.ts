@@ -45,7 +45,8 @@ export async function requestApi<T>(
     localStorage.setItem(sessionKey, session);
   }
   const token = getAuthToken();
-  const response = await fetch((import.meta.env.VITE_API_BASE_URL || '/api/v1') + path, {
+  const baseUrl = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/+$/, '');
+  const response = await fetch(baseUrl + path, {
     method,
     signal,
     headers: {
@@ -56,13 +57,21 @@ export async function requestApi<T>(
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+
+  const contentType = response.headers.get('content-type') || '';
   if (!response.ok) {
-    const result = await response.json().catch(() => null);
+    if (response.status === 401 && token && !staffPassword) {
+      clearAuthSession();
+    }
+    const result = contentType.includes('application/json') ? await response.json().catch(() => null) : null;
     throw new Error(
       typeof result?.detail === 'string'
         ? result.detail
-        : 'Could not reach request storage. Check that the API and database are running.',
+        : 'Could not reach the CareBridge API. If the hosted server was sleeping, please wait a few seconds and try again.',
     );
+  }
+  if (!contentType.includes('application/json')) {
+    throw new Error('Unexpected non-JSON response from API. Please refresh the page and try again.');
   }
   return response.json();
 }

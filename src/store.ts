@@ -108,8 +108,9 @@ export const useApp = create<State>()(
       requests: [],
       loadRequests: async () => {
         try {
-          set({ requests: await requestApi<Request[]>('/requests') });
+          set({ requests: await requestApi<Request[]>('/requests'), user: getAuthUser() });
         } catch (error) {
+          set({ user: getAuthUser() });
           toast.error((error as Error).message);
         }
       },
