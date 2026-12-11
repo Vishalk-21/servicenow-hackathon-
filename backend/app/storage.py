@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -336,7 +337,7 @@ def init_storage():
     db_name = os.getenv('MONGODB_DATABASE', 'carebridge')
 
     if uri or not allow_memory:
-        client = MongoClient(uri or 'mongodb://127.0.0.1:27017', serverSelectionTimeoutMS=4000, tz_aware=True)
+        client = MongoClient(uri or 'mongodb://127.0.0.1:27017', serverSelectionTimeoutMS=8000, tz_aware=True)
         try:
             if allow_memory:
                 client.admin.command('ping')
@@ -346,7 +347,8 @@ def init_storage():
             except Exception:
                 pass
             return 'mongodb', (lambda: client.admin.command('ping')), db.support_requests, db.support_journeys, db.sharing_drafts, db.users
-        except PyMongoError:
+        except PyMongoError as exc:
+            logging.getLogger(__name__).warning('MongoDB unavailable (%s: %s); falling back to memory store', type(exc).__name__, str(exc)[:180])
             if not allow_memory:
                 raise
 
