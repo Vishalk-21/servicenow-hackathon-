@@ -41,6 +41,6 @@ services:
         destination: /index.html
     envVars:
       - key: VITE_API_BASE_URL
-        value: https://carebridge-api-m2xq.onrender.com/api/v1
+        value: https://carebridge-api-grb0.onrender.com/api/v1
       - key: VITE_DEMO_MODE
         value: "true"
