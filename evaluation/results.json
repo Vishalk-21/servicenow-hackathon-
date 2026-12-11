@@ -1,0 +1,10 @@
+﻿{
+  "scenarios": 30,
+  "confirmed_concerns": 30,
+  "baseline_covered": 30,
+  "orchestration_covered": 30,
+  "baseline_duplicate_referrals": 0,
+  "orchestration_duplicate_referrals": 0,
+  "mean_plan_build_ms": 0.218,
+  "scope": "Synthetic confirmed intents. Timing excludes API, database and Gemini."
+}

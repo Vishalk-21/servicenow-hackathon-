@@ -1,0 +1,13 @@
+node_modules/
+.python-deps/
+.gemini-deps/
+playwright-report/
+test-results/
+dist/
+.env
+.vercel/
+__pycache__/
+.pytest_cache/
+pytest-cache-files-*/
+*.pyc
+tsconfig.tsbuildinfo
